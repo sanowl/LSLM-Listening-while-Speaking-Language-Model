@@ -11,7 +11,7 @@ The browser demo implements the listening-while-speaking interaction with a micr
 ```bash
 git clone https://github.com/sanowl/LSLM-Listening-while-Speaking-Language-Model.git
 cd LSLM-Listening-while-Speaking-Language-Model
-python3 -m http.server 8000
+python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
 Open **http://localhost:8000/demo/** in Chrome or another browser with microphone and local text-to-speech support.
