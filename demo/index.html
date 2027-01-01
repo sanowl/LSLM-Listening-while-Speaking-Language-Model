@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LSLM | Local interruption baseline</title>
+<style>
+:root{color-scheme:dark;--bg:#0d1420;--card:#162234;--ink:#e6eef6;--muted:#9caec2;--accent:#67e8ce}*{box-sizing:border-box}body{font-family:system-ui,sans-serif;background:var(--bg);color:var(--ink);margin:0;padding:24px}main{max-width:870px;margin:0 auto}h1{font-size:clamp(28px,5vw,46px);letter-spacing:-.045em;margin:10px 0}p{line-height:1.55;color:var(--muted)}.tag{color:var(--accent);font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}.card{background:var(--card);padding:20px;border:1px solid #263b51;border-radius:16px;margin:16px 0}.controls{display:flex;gap:10px;flex-wrap:wrap}button{background:var(--accent);border:0;border-radius:8px;padding:12px 16px;font-size:14px;color:#0d1420;font-weight:650;cursor:pointer}button:disabled{opacity:.4;cursor:default}button.secondary{background:#354c64;color:var(--ink)}label{display:block;margin-top:16px}textarea{width:100%;padding:10px;background:#0d1420;color:var(--ink);font:inherit;border:1px solid #3a5268;border-radius:8px}progress{width:100%;height:18px;accent-color:var(--accent)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px}.stat{background:#101d2d;border-radius:10px;padding:12px}.value{font-size:24px;font-weight:700}.small{font-size:12px;color:var(--muted)}#status{color:var(--accent);font-weight:700}pre{white-space:pre-wrap;max-height:220px;overflow:auto;color:#bad4e8;font-size:13px}.warning{border-left:3px solid #fbbf24;padding-left:12px}input{vertical-align:middle}
+</style>
+</head>
+<body><main>
+<div class="tag">Local demonstration · Speech interaction</div>
+<h1>Listen while speaking</h1>
+<p>Speak while the computer reads a passage. The local microphone detector cancels playback when sustained sound exceeds a calibrated threshold. No model API, server inference or audio upload is used.</p>
+<p class="warning"><strong>Baseline, not trained LSLM.</strong> This demonstrates the interaction and measurement harness using browser/OS text-to-speech and an energy detector. It is not neural speech inference, speech recognition or a reproduction of the original paper's results. Headphones are recommended to avoid playback echo.</p>
+<section class="card">
+<h2>1. Calibrate</h2><p>Wear headphones, enable your microphone and remain quiet until calibration finishes. This demo uses a local speech-synthesis voice only; your browser may not supply one.</p>
+<div class="controls"><button id="enable">Enable microphone</button><button class="secondary" id="recalibrate" disabled>Recalibrate</button><button class="secondary" id="disable" disabled>Stop microphone</button></div>
+<p id="status" role="status">Microphone disabled</p>
+<label for="level">Live microphone energy</label><progress id="level" max="100" value="0"></progress>
+<div class="grid"><div class="stat"><div class="small">RMS</div><div class="value" id="rms">—</div></div><div class="stat"><div class="small">Threshold</div><div class="value" id="threshold">—</div></div><div class="stat"><div class="small">Interruption count</div><div class="value" id="count">0</div></div></div>
+<label for="sensitivity">Threshold multiplier <span id="multValue">3.5</span></label><input type="range" id="sensitivity" min="1.5" max="7" step=".5" value="3.5">
+</section>
+<section class="card">
+<h2>2. Interrupt live playback</h2>
+<label for="passage">Text for your computer to read</label>
+<textarea rows="4" id="passage">This is a local demonstration of listening while speaking. A conversational system should be able to notice when its user starts talking, even while the system is talking. Interrupt this sentence by speaking into your microphone.</textarea>
+<div class="controls" style="margin-top:12px"><button id="play" disabled>Start speaking</button><button id="stop" class="secondary" disabled>Stop playback</button><button id="export" class="secondary" disabled>Export event log</button></div>
+<p id="speechStatus" role="status">Waiting for calibration.</p>
+<div class="grid"><div class="stat"><div class="small">Last observed onset → trigger</div><div class="value" id="latency">—</div></div><div class="stat"><div class="small">Minimum sustained energy</div><div class="value">140 ms</div></div></div>
+<p class="small">Timing is a browser-side observation from the first above-threshold sample until detection, not ground-truth acoustic latency. A cancellation request is sent to the local TTS engine immediately after detection.</p>
+<pre id="log" aria-live="polite">Events will appear here.</pre>
+</section><p class="small">Raw microphone audio is not stored or sent. Log exports contain timestamps, RMS threshold and event types only. The detector responds to loud sounds, including noise, not just speech.</p>
+</main>
+<script type="module">
+import { rms, noiseThreshold, InterruptionDetector } from './detector.mjs';
+const $=id=>document.getElementById(id);
+const synth=window.speechSynthesis;
+let ctx=null,stream=null,analyser=null,frame=null,calibrating=false,calStart=0,noise=[],calLevels=[],speaking=false,activeUtterance=null,count=0,events=[],threshold=.025,detector=new InterruptionDetector(threshold);
+function add(event,extra={}){events.push({event,observedMs:Math.round(performance.now()),...extra});$('log').textContent=events.slice(-10).map(x=>JSON.stringify(x)).join('\n');$('export').disabled=events.length===0;}
+function voices(){return synth?synth.getVoices().filter(v=>v.localService):[];}
+function refreshControls(){$('play').disabled=!stream||calibrating||speaking||!voices().length;$('stop').disabled=!speaking;$('enable').disabled=!!stream;$('disable').disabled=!stream;$('recalibrate').disabled=!stream||calibrating||speaking;}
+function endSpeech(msg){const wasSpeaking=speaking||!!activeUtterance;speaking=false;activeUtterance=null;detector.reset();if(wasSpeaking)synth?.cancel();$('speechStatus').textContent=msg;refreshControls();}
+function updateThreshold(){threshold=calLevels.length?noiseThreshold(calLevels,Number($('sensitivity').value)):.025;detector=new InterruptionDetector(threshold);$('threshold').textContent=threshold.toFixed(3);}
+function calibrate(){if(!stream)return;endSpeech('Calibrating…');calibrating=true;noise=[];calStart=performance.now();$('status').textContent='Calibrating: stay quiet for 1.5 seconds';refreshControls();}
+function tick(now){if(!analyser)return;const samples=new Float32Array(analyser.fftSize);analyser.getFloatTimeDomainData(samples);const level=rms(samples);$('rms').textContent=level.toFixed(3);$('level').value=Math.min(100,level*400);if(calibrating){noise.push(level);if(now-calStart>=1500&&noise.length>0){calibrating=false;calLevels=[...noise];updateThreshold();$('status').textContent='Microphone active · calibrated';$('speechStatus').textContent=voices().length?'Ready: start speech, then interrupt.':'No local TTS voice is available; check your browser/OS speech settings.';add('calibrated',{threshold,frames:noise.length});refreshControls();}}else{const result=detector.update(level,now,speaking);if(result){count++;$('count').textContent=String(count);$('latency').textContent=Math.round(result.thresholdHoldMs)+' ms';add('interrupted',{threshold,rms:Math.round(level*1000)/1000,holdMs:Math.round(result.thresholdHoldMs)});endSpeech('Interruption detected. Requested playback stop.');}}frame=requestAnimationFrame(tick);}
+async function shutdown(){endSpeech('Playback stopped.');cancelAnimationFrame(frame);stream?.getTracks().forEach(x=>x.stop());stream=null;analyser=null;calibrating=false;if(ctx){try{await ctx.close()}catch{}ctx=null;}count=0;$('count').textContent='0';$('rms').textContent='—';$('level').value=0;$('threshold').textContent='—';$('status').textContent='Microphone disabled';refreshControls();}
+$('enable').onclick=async()=>{try{if(!navigator.mediaDevices?.getUserMedia)throw Error('Open this demo at localhost in a supported browser.');$('enable').disabled=true;ctx=new AudioContext();await ctx.resume();stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:false}});analyser=ctx.createAnalyser();analyser.fftSize=1024;ctx.createMediaStreamSource(stream).connect(analyser);calibrate();frame=requestAnimationFrame(tick);}catch(e){await shutdown();$('status').textContent='Cannot enable microphone: '+e.message;}};
+$('recalibrate').onclick=calibrate;$('disable').onclick=shutdown;
+$('sensitivity').oninput=()=>{$('multValue').textContent=$('sensitivity').value;if(!calibrating&&calLevels.length)updateThreshold();};
+$('play').onclick=()=>{const voice=voices()[0];if(!voice||!stream||calibrating)return;const value=$('passage').value.trim();if(!value){$('speechStatus').textContent='Enter text to read first.';return;}const utterance=new SpeechSynthesisUtterance(value);utterance.voice=voices().find(v=>v.lang.startsWith('en'))||voice;activeUtterance=utterance;detector.reset();utterance.onstart=()=>{if(activeUtterance!==utterance)return;speaking=true;add('speech-start');$('speechStatus').textContent='Speaking and listening…';refreshControls();};utterance.onend=()=>{if(activeUtterance!==utterance)return;activeUtterance=null;speaking=false;add('speech-complete');$('speechStatus').textContent='Playback complete.';refreshControls();};utterance.onerror=e=>{if(activeUtterance!==utterance)return;activeUtterance=null;speaking=false;$('speechStatus').textContent='Speech error: '+e.error;refreshControls();};$('play').disabled=true;$('stop').disabled=false;synth.speak(utterance);};
+$('stop').onclick=()=>{add('manual-stop');endSpeech('Playback stopped manually.');};
+$('export').onclick=()=>{const blob=new Blob([JSON.stringify({baseline:'local RMS threshold, not LSLM',holdMs:140,events},null,2)],{type:'application/json'});const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='turn-taking-events.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);};
+synth?.addEventListener('voiceschanged',refreshControls);
+window.addEventListener('pagehide',()=>{synth?.cancel();stream?.getTracks().forEach(t=>t.stop());});
+refreshControls();
+</script>
+</body></html>
